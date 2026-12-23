@@ -1231,7 +1231,12 @@ function renderSoon() {
   render();
 }
 document.addEventListener('focusout', () => { if (renderPending) { renderPending = false; setTimeout(render, 0); } });
+let toldOldBookmark = false;
 function receiveProgress(d, e) {
+  if (/\/streamembed\.aspx/i.test(d.page || '')) { // only bookmarks older than version 6 do this
+    if (!toldOldBookmark) { toldOldBookmark = true; toast('Your bookmark is out of date. Delete it, then drag a new one from + Add from Teams.'); }
+    return;
+  }
   const v = matchProgress(d);
   if (v) {
     const dur = d.duration > 0 && isFinite(d.duration) ? d.duration : 0;
@@ -1329,7 +1334,7 @@ function renderTd() {
     h = `<p><b>One-time setup, about 30 seconds.</b> After this, getting a course is one click.</p>
       <ol class="steps">
         <li>Drag this button onto your bookmarks bar (press ⌘ ⇧ B if the bar is hidden):<div style="margin-top:6px">${bookmarkBtn()}</div></li>
-        <li>In Teams, open this course's team, go to the <b>Files</b> tab, and choose <b>Open in SharePoint</b>.</li>
+        <li>In Teams, open this course's team, go to the <b>Files</b> tab, and choose <b>Open in SharePoint</b>. (One of its lectures open in your browser works too.)</li>
         <li>Click the <b>Usul Lecture Planner</b> bookmark on that page. The course details appear here by themselves.</li>
       </ol>
       <p class="hint">Got a saved coursepace file instead? <label style="color:var(--accent);cursor:pointer">Choose file<input type="file" id="tdFile" accept=".json,application/json" hidden></label></p>`;

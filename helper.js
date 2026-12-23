@@ -93,9 +93,15 @@
   };
   const qs = new URLSearchParams(location.search);
   const videoPath = qs.get('id') || qs.get('file') || decodeURIComponent(location.pathname);
-  const onVideoPage = /\/stream\.aspx$/i.test(location.pathname) || /\.(mp4|m4v|mov|webm|mkv|avi|wmv)$/i.test(videoPath) || !!findPlayer();
+  // Lectures opened from Teams classwork use streamembed.aspx, whose address doesn't say which file is playing,
+  // so there the bookmark adds the whole course instead of tracking the video.
+  const embedded = /\/streamembed\.aspx$/i.test(location.pathname);
+  const onVideoPage = !embedded && (/\/stream\.aspx$/i.test(location.pathname) || /\.(mp4|m4v|mov|webm|mkv|avi|wmv)$/i.test(videoPath) || !!findPlayer());
+  clearInterval(window.__cpTrack);
   if (onVideoPage) {
-    clearInterval(window.__cpTrack);
+    let tracking = true, addCourse, lastLine = '';
+    const addClicked = new Promise(r => { addCourse = r; });
+    const addBtn = '<br><button data-add style="margin-top:8px;padding:6px 12px;border:0;border-radius:4px;background:#014732;color:#fff;font:inherit;cursor:pointer">Add all lectures from this course</button>';
     const clock = t => { t = Math.max(0, Math.floor(t || 0)); const h = Math.floor(t / 3600), m = Math.floor(t % 3600 / 60), x = t % 60; return (h ? h + ':' + String(m).padStart(2, '0') : m) + ':' + String(x).padStart(2, '0'); };
     box.style.top = 'auto'; box.style.bottom = '16px'; box.style.width = '280px';
     let ack = null, ackAt = 0, startedAt = Date.now(), last = -1;
@@ -104,18 +110,24 @@
       if (!document.getElementById(ID)) return; // closed by the user; keep tracking quietly
       let line;
       if (!p) line = '<span style="color:#666">Press play. Tracking starts when the video plays.</span>';
-      else if (!ackAt && Date.now() - startedAt > 12000) line = '<span style="color:#9a6a1f">Can\'t reach Usul Lecture Planner. Open this lecture from the planner\'s ▶ Watch, then click the bookmark here again.</span>';
-      else if (ack && !ack.title) line = '<span style="color:#9a6a1f">This video isn\'t in your planner. Sync the course, then try again.</span>';
+      else if (!ackAt && Date.now() - startedAt > 12000) line = '<span style="color:#9a6a1f">Can\'t reach Usul Lecture Planner. Open this lecture from the planner\'s ▶ Watch, then click the bookmark here again.</span>' + addBtn;
+      else if (ack && !ack.title) line = '<span style="color:#9a6a1f">This video isn\'t in your planner yet.</span>' + addBtn;
       else if (ack?.done) line = `<span style="color:#0a6b4d">✓ Marked as watched</span>`;
       else line = `<span style="color:#666">${clock(p.currentTime)} of ${clock(p.duration)} · <b style="color:#272411">${Math.ceil(Math.max(0, p.duration - p.currentTime) / 60)} min left</b> · ${ack ? '<span style="color:#0a6b4d">saved</span>' : 'connecting…'}</span>`;
-      say(`${ack?.title ? `<div style="font-weight:600;margin-bottom:2px">${esc(ack.title)}</div>` : ''}${line}`);
+      const html = `${ack?.title ? `<div style="font-weight:600;margin-bottom:2px">${esc(ack.title)}</div>` : ''}${line}`;
+      if (html === lastLine) return;
+      lastLine = html;
+      say(html);
+      const add = box.querySelector('[data-add]');
+      if (add) add.onclick = () => addCourse();
     };
     const send = force => {
+      if (!tracking) return;
       const p = findPlayer();
       if (!p || !(p.duration > 0)) return draw(null);
       if (force || Math.abs(p.currentTime - last) >= 1 || !ackAt) {
         last = p.currentTime;
-        const msg = { app: 'coursepace', type: 'progress', version: 5, page: location.href.split('#')[0], path: videoPath,
+        const msg = { app: 'coursepace', type: 'progress', version: 6, page: location.href.split('#')[0], path: videoPath,
           name: videoPath.split('/').pop(), title: document.title, position: p.currentTime, duration: p.duration, ended: p.ended };
         try { target?.postMessage(msg, APP); } catch { /* planner tab closed */ }
       }
@@ -125,7 +137,9 @@
     window.addEventListener('pagehide', () => send(true));
     window.__cpTrack = setInterval(() => send(false), 3000);
     send(true);
-    return;
+    await addClicked; // carries on below only if the student asks for the whole course
+    tracking = false;
+    clearInterval(window.__cpTrack);
   }
 
   async function getJson(url) {
@@ -143,7 +157,12 @@
   // shared channels get (…/sites/Team-ChannelName), and shortcut folders that point elsewhere.
   const VIDEO = /\.(mp4|m4v|mov|webm|mkv|avi|wmv|mpg|mpeg|3gp|m2ts|ts)$/i;
   const SKIP_LIBS = /^(Site Assets|Style Library|Form Templates|Site Pages|Pages|Preservation Hold Library|Teams Wiki Data)$/i;
-  const siteName = ctx.webTitle || decodeURIComponent(site.split('/').pop());
+  // player pages don't carry the team's name and id, so ask SharePoint for them
+  let siteName = ctx.webTitle || '', groupId = ctx.groupId || ctx.siteGroupId || '';
+  if (!siteName) { try { const w = await getJson(`${site}/_api/web?$select=Title`); siteName = (w.d || w).Title || ''; } catch { /* use the address */ } }
+  if (!groupId) { try { const g = await getJson(`${site}/_api/site?$select=GroupId`); groupId = (g.d || g).GroupId || ''; } catch { /* matched by address instead */ } }
+  if (/^[{]?0{8}-/.test(groupId)) groupId = '';
+  siteName ||= decodeURIComponent(site.split('/').pop());
   const videos = [], seen = new Set(), places = [];
   let folders = 0, links = 0, skipped = 0;
   const progress = () => say(`Reading the course details…<br><span style="color:#666">${places.length} libraries · ${folders} folders · ${videos.length} videos found</span>`);
@@ -233,8 +252,8 @@
   }
 
   const payload = {
-    app: 'coursepace', version: 5, site, siteName,
-    groupId: ctx.groupId || ctx.siteGroupId || '', scannedAt: new Date().toISOString(), videos,
+    app: 'coursepace', version: 6, site, siteName,
+    groupId, scannedAt: new Date().toISOString(), videos,
     scanInfo: { places, folders, links, skipped },
   };
   const total = videos.reduce((a, v) => a + v.seconds, 0);
