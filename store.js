@@ -1,10 +1,10 @@
 'use strict';
-// Where each student's planner is kept: one row per student in Supabase (table "planner"),
-// or, with no Supabase settings in config.js, this browser's storage (demo mode).
+// Where each student's planner is kept: this browser's storage when requireSignIn is false in config.js
+// ("demo" below), or one row per student in Supabase (table "planner") when it is true.
 // Every save carries a revision number, so two devices can't silently overwrite each other.
 const Store = (() => {
   const cfg = window.USUL_CONFIG || {};
-  const demo = !(cfg.supabaseUrl && cfg.supabaseAnonKey);
+  const demo = !cfg.requireSignIn || !(cfg.supabaseUrl && cfg.supabaseAnonKey);
   const DEMO_KEY = 'usul-planner-demo';
   const appUrl = () => location.origin + location.pathname;
   let sb = null, user = null;
@@ -22,8 +22,21 @@ const Store = (() => {
   }
   const strip = d => { const o = { ...d }; delete o.rev; return o; };
 
+  // the Supabase library is loaded only when accounts are on
+  const loadSupabase = () => new Promise((resolve, reject) => {
+    const s = document.createElement('script');
+    s.src = 'https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.118.0/dist/umd/supabase.min.js';
+    s.onload = resolve; s.onerror = () => reject(new Error('Could not load the sign-in library.'));
+    document.head.appendChild(s);
+  });
+
   async function init() {
-    if (demo) { user = { id: 'demo', email: '' }; return user; }
+    if (demo) {
+      user = { id: 'demo', email: '' };
+      navigator.storage?.persist?.().catch(() => {}); // ask the browser not to clear the planner when space is low
+      return user;
+    }
+    await loadSupabase();
     sb = window.supabase.createClient(cfg.supabaseUrl, cfg.supabaseAnonKey, { auth: { persistSession: true, detectSessionInUrl: true, flowType: 'pkce' } });
     const { data } = await sb.auth.getSession();
     user = data.session?.user || null;
@@ -36,11 +49,16 @@ const Store = (() => {
 
   return {
     demo,
+    google: !demo && !!cfg.googleSignIn,
     microsoft: !demo && !!cfg.microsoftSignIn,
     get user() { return user; },
     init,
     async emailLink(email) {
       const { error } = await sb.auth.signInWithOtp({ email, options: { emailRedirectTo: appUrl() } });
+      if (error) throw error;
+    },
+    async googleSignIn() {
+      const { error } = await sb.auth.signInWithOAuth({ provider: 'google', options: { redirectTo: appUrl() } });
       if (error) throw error;
     },
     async microsoftSignIn() {

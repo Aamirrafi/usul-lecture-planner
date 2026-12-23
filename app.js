@@ -709,7 +709,7 @@ const setDlg = $('#settingsDialog');
 function renderSettings() {
   const s = S();
   const perm = 'Notification' in window ? Notification.permission : 'unsupported';
-  const who = Store.demo ? 'Demo mode: your planner is saved only in this browser.'
+  const who = Store.demo ? 'Your planner is saved only in this browser, on this device. Clearing your browsing data deletes it, so download a backup now and then. To move to another device, bring the backup in there.'
     : `Signed in as <b>${esc(Store.user?.email || 'you')}</b>. Your planner is saved to your account and follows you to any device.`;
   $('#setBody').innerHTML = `
     <div class="set-section">
@@ -1145,8 +1145,20 @@ function showSignIn() {
   document.body.classList.add('signed-out');
   const box = $('#signin');
   box.hidden = false;
+  // coming back from an email link that didn't work: say so, and tidy the address bar
+  const q = new URLSearchParams(location.search + '&' + location.hash.slice(1));
+  if (q.get('error_code') || q.get('error')) {
+    $('#signinMsg').textContent = q.get('error_code') === 'otp_expired'
+      ? 'That sign-in link has expired or was already used. Enter your email for a new one, and open the newest email.'
+      : (q.get('error_description') || 'Sign-in did not work. Try again.');
+    history.replaceState(null, '', location.pathname);
+  }
+  $('#googleBtn').hidden = !Store.google;
   $('#msBtn').hidden = !Store.microsoft;
-  $('#msOr').hidden = !Store.microsoft;
+  $('#msOr').hidden = !(Store.google || Store.microsoft);
+  $('#googleBtn').onclick = async () => {
+    try { await Store.googleSignIn(); } catch (e) { $('#signinMsg').textContent = e.message || 'Google sign-in did not start.'; }
+  };
   $('#msBtn').onclick = async () => {
     try { await Store.microsoftSignIn(); } catch (e) { $('#signinMsg').textContent = e.message || 'Microsoft sign-in did not start.'; }
   };
@@ -1157,7 +1169,10 @@ function showSignIn() {
     const btn = $('#emailBtn'); btn.disabled = true;
     $('#signinMsg').textContent = 'Sending…';
     try { await Store.emailLink(email); $('#signinMsg').innerHTML = `Check your inbox at <b>${esc(email)}</b> and click the link to sign in. You can close this tab.`; }
-    catch (err) { $('#signinMsg').textContent = err.message || 'Could not send the email. Try again in a minute.'; btn.disabled = false; }
+    catch (err) {
+      $('#signinMsg').textContent = /rate limit/i.test(err.message || '') ? 'Too many sign-in emails were sent in the last hour. Please try again later.' : (err.message || 'Could not send the email. Try again in a minute.');
+      btn.disabled = false;
+    }
   };
 }
 function fatal(msg) {
@@ -1516,7 +1531,11 @@ document.addEventListener('toggle', e => {
   try { state.data = await Store.getData(); base = clone(state.data); }
   catch (e) { console.error(e); return fatal('Could not load your planner. Check your internet connection, then reload the page.'); }
   document.body.classList.remove('signed-out');
-  if (Store.demo) $('#demoNote').hidden = false;
+  if (Store.demo) {
+    let seen = false; try { seen = !!localStorage.getItem('cp-local-note'); } catch { /* blocked */ }
+    $('#demoNote').hidden = seen;
+    $('#demoNoteOk').onclick = () => { $('#demoNote').hidden = true; try { localStorage.setItem('cp-local-note', '1'); } catch { /* blocked */ } };
+  }
   let fixed = false;
   for (const c of state.data.courses) {
     if (isUrl(c.name)) { c.teamsUrl = c.teamsUrl || c.name; c.name = 'Teams course (click ⋯ → Rename)'; fixed = true; }

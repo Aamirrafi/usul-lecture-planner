@@ -16,7 +16,10 @@
       <div class="signin-brand"><svg class="star" viewBox="0 0 256 256" width="48" height="48" aria-hidden="true"><g fill="currentColor" transform="translate(0,256) scale(0.1,-0.1)"><path d="M1084 2364 l-181 -184 -264 -2 -264 -3 -2 -265 -3 -265 -187 -182 -188 -182 188 -188 187 -188 0 -268 0 -267 267 0 268 0 187 -187 187 -187 182 185 183 184 268 5 269 5 -1 261 -1 260 186 185 c101 101 185 189 185 194 0 6 -83 93 -185 195 l-185 185 0 262 0 263 -263 0 -262 0 -185 185 c-102 102 -189 185 -195 184 -5 -1 -91 -84 -191 -185z m264 -33 c209 -143 354 -333 382 -499 14 -87 -2 -164 -57 -262 -90 -160 -95 -172 -90 -226 6 -60 29 -108 90 -189 42 -55 44 -61 35 -98 -27 -123 -154 -242 -340 -321 -84 -36 -116 -33 -229 24 -154 77 -251 174 -284 283 l-15 50 47 61 c95 126 112 218 59 311 -73 126 -96 174 -112 233 -51 186 89 424 365 625 36 26 71 47 79 47 7 0 39 -18 70 -39z"/></g></svg></div>
       <h1>Usul Lecture Planner</h1>
       <p class="muted">Plan your lectures, see when you'll finish, and keep track of what you've watched, on any device.</p>
-      <button class="btn primary wide" id="msBtn" hidden>Sign in with Microsoft</button>
+      <div class="signin-oauth">
+        <button class="btn wide oauth-btn" id="googleBtn" hidden><svg viewBox="0 0 48 48" width="18" height="18" aria-hidden="true"><path fill="#EA4335" d="M24 9.5c3.5 0 6.6 1.2 9.1 3.6l6.8-6.8C35.8 2.4 30.3 0 24 0 14.6 0 6.6 5.4 2.6 13.3l7.9 6.1C12.4 13.7 17.7 9.5 24 9.5z"/><path fill="#4285F4" d="M46.1 24.5c0-1.6-.1-3.1-.4-4.5H24v9h12.4c-.5 2.9-2.2 5.3-4.6 6.9l7.4 5.7c4.3-4 6.9-9.9 6.9-17.1z"/><path fill="#FBBC05" d="M10.5 28.6A14.5 14.5 0 0 1 9.5 24c0-1.6.3-3.2.8-4.6l-7.9-6.1A24 24 0 0 0 0 24c0 3.9.9 7.5 2.6 10.7l7.9-6.1z"/><path fill="#34A853" d="M24 48c6.5 0 11.9-2.1 15.9-5.8l-7.4-5.7c-2.1 1.4-4.8 2.3-8.5 2.3-6.3 0-11.6-4.2-13.5-10l-7.9 6.1C6.6 42.6 14.6 48 24 48z"/></svg>Sign in with Google</button>
+        <button class="btn wide oauth-btn" id="msBtn" hidden><svg viewBox="0 0 21 21" width="16" height="16" aria-hidden="true"><path fill="#F25022" d="M0 0h10v10H0z"/><path fill="#7FBA00" d="M11 0h10v10H11z"/><path fill="#00A4EF" d="M0 11h10v10H0z"/><path fill="#FFB900" d="M11 11h10v10H11z"/></svg>Sign in with Microsoft</button>
+      </div>
       <div class="signin-or" id="msOr" hidden><span>or</span></div>
       <form id="emailForm" class="signin-form">
         <label class="field">Email address<input id="signinEmail" type="email" autocomplete="email" placeholder="you@example.com" required></label>
@@ -27,7 +30,7 @@
       <p class="hint">Made by a student for Usul Academy students. Not an official Usul Academy service.</p>
     </div>
   </section>
-  <div id="demoNote" class="demo-note" hidden>Demo mode: your planner is saved only in this browser. Add your Supabase details to <code>config.js</code> to turn on accounts.</div>
+  <div id="demoNote" class="demo-note" hidden>Your planner is saved in this browser on this device. To keep a copy or move it, use <b>Settings → Download a backup</b>. <button class="btn small" id="demoNoteOk">Got it</button></div>
   <header class="topbar">
     <div class="topbar-inner">
       <div class="brand"><svg class="star" viewBox="0 0 256 256" width="30" height="30" aria-hidden="true"><g fill="currentColor" transform="translate(0,256) scale(0.1,-0.1)"><path d="M1084 2364 l-181 -184 -264 -2 -264 -3 -2 -265 -3 -265 -187 -182 -188 -182 188 -188 187 -188 0 -268 0 -267 267 0 268 0 187 -187 187 -187 182 185 183 184 268 5 269 5 -1 261 -1 260 186 185 c101 101 185 189 185 194 0 6 -83 93 -185 195 l-185 185 0 262 0 263 -263 0 -262 0 -185 185 c-102 102 -189 185 -195 184 -5 -1 -91 -84 -191 -185z m264 -33 c209 -143 354 -333 382 -499 14 -87 -2 -164 -57 -262 -90 -160 -95 -172 -90 -226 6 -60 29 -108 90 -189 42 -55 44 -61 35 -98 -27 -123 -154 -242 -340 -321 -84 -36 -116 -33 -229 24 -154 77 -251 174 -284 283 l-15 50 47 61 c95 126 112 218 59 311 -73 126 -96 174 -112 233 -51 186 89 424 365 625 36 26 71 47 79 47 7 0 39 -18 70 -39z"/></g></svg><span>Usul <span class="brand-sub">Lecture Planner</span></span></div>
@@ -129,7 +132,6 @@
   </dialog>
 
   <div id="toast" class="toast" role="status"></div>
-  <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.118.0/dist/umd/supabase.min.js"></script>
   <script src="config.js"></script>
   <script src="store.js"></script>
   <script src="app.js"></script>
