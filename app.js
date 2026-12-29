@@ -331,9 +331,13 @@ function render() {
 
 // ---- after a lecture or a week is finished: remind to send salawat and make du'a ----
 let doneSnap = null, weekSnap = null;
-const weekComplete = w => w.videos.length > 0 && w.videos.every(v => v.watched);
+// lectures ticked in their last seconds but still playing: the du'a waits until they really end
+const stillPlaying = new Set();
+const finished = v => v.watched && !stillPlaying.has(v.id);
+const weekComplete = w => w.videos.length > 0 && w.videos.every(finished);
 function checkCompletions() {
-  const done = new Set(allVideos().filter(v => v.watched).map(v => v.id));
+  for (const v of allVideos()) if (!v.watched) stillPlaying.delete(v.id); // unticked again
+  const done = new Set(allVideos().filter(finished).map(v => v.id));
   const weeks = new Map();
   for (const c of state.data.courses) for (const w of c.weeks) if (weekComplete(w)) weeks.set(w.id, { c, w });
   const firstRun = !doneSnap;
@@ -1004,9 +1008,13 @@ function playVideo(id) {
 // The same rule everywhere: keep the furthest point; the last END_GRACE seconds count as watched.
 function applyPosition(v, pos, dur, ended) {
   if (!(v.seconds > 0) && dur) v.seconds = Math.round(dur);
-  if (v.watched) return false;
+  const atEnd = ended || (dur > 0 && dur - pos <= 1);
+  if (v.watched) {
+    if (atEnd && stillPlaying.delete(v.id)) checkCompletions(); // now it's over: show the du'a
+    return false;
+  }
   const total = v.seconds || 0;
-  if (ended || (total && total - pos <= END_GRACE) || (dur && dur - pos <= END_GRACE)) { markFull(v, true); return 'done'; }
+  if (ended || (total && total - pos <= END_GRACE) || (dur && dur - pos <= END_GRACE)) { if (!atEnd) stillPlaying.add(v.id); markFull(v, true); return 'done'; }
   if (pos > watchedOf(v) + 1) { setWatchedSec(v, pos); return true; }
   return false;
 }
