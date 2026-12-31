@@ -1,6 +1,7 @@
 // Usul Lecture Planner helper. Runs as a bookmark on a team's SharePoint site, using your own browser
 // sign-in. It reads only file *metadata* (team name, video names, dates and the length SharePoint
 // stores for each video) and hands it straight to the Usul Lecture Planner window. Videos are never opened.
+// Lecture transcripts are read only when you ask the planner for a week's transcript.
 (async () => {
   const APP_URL = '__APP_URL__';
   const APP = new URL(APP_URL).origin;
@@ -59,6 +60,41 @@
       }
       return last;
     };
+    // the transcript Teams/Stream made for a lecture, if there is one and Usul lets you read it
+    const transcriptFor = async d => {
+      const site = siteOf(d.webUrl), opts = { headers: { Accept: 'application/json' }, credentials: 'include' };
+      const get = async u => {
+        for (let i = 0; ; i++) {
+          const r = await fetch(u, opts);
+          if ((r.status !== 429 && r.status !== 503) || i > 3) return r;
+          await sleep((+r.headers.get('Retry-After') || 2 ** i) * 1000);
+        }
+      };
+      try {
+        let { driveId, itemId } = d;
+        if (!driveId || !itemId) {
+          let raw = d.webUrl; try { raw = decodeURI(d.webUrl); } catch { /* keep as is */ }
+          const r = await get(`${site}/_api/v2.0/shares/u!${b64url(raw)}/driveItem?$select=id,parentReference`);
+          if (!r.ok) return { status: r.status, error: `SharePoint returned ${r.status} for this lecture.` };
+          const j = await r.json(); driveId = j.parentReference?.driveId; itemId = j.id;
+        }
+        const item = `${site}/_api/v2.1/drives/${encodeURIComponent(driveId)}/items/${encodeURIComponent(itemId)}`;
+        let list = null, status = 0;
+        for (const u of [`${item}/media/transcripts`, `${item}?select=media/transcripts&$expand=media/transcripts`]) {
+          const r = await get(u);
+          if (!r.ok) { status = r.status; continue; }
+          const j = await r.json();
+          list = j.value || j.media?.transcripts || [];
+          if (list.length) break;
+        }
+        if (!list) return status === 404 ? { none: true } : { status, error: `SharePoint returned ${status} for the transcript.` };
+        const t = list.find(x => x.isDefault && x.temporaryDownloadUrl) || list.find(x => x.temporaryDownloadUrl);
+        if (!t) return list.length ? { status: 403, error: 'SharePoint gave no link for the transcript.' } : { none: true };
+        const f = await fetch(t.temporaryDownloadUrl, { credentials: new URL(t.temporaryDownloadUrl).origin === location.origin ? 'include' : 'omit' });
+        if (!f.ok) return { status: f.status, error: `SharePoint returned ${f.status} for the transcript.` };
+        return { text: await f.text() };
+      } catch (e) { return { error: String(e?.message || e) }; }
+    };
     let acked = false, served = 0;
     const status = () => say(acked
       ? `Connected to the planner.${served ? ` ${served} lecture${served === 1 ? '' : 's'} sent.` : ''}<br><span style="color:#666">Keep this tab open while you study, and go back to the planner tab.</span>`
@@ -67,6 +103,12 @@
       const d = e.data;
       if (e.origin !== APP || d?.app !== 'coursepace') return;
       if (d.type === 'bridge-ack') { acked = true; return status(); }
+      if (d.type === 'get-transcript') {
+        acked = true;
+        const res = await transcriptFor(d);
+        try { e.source.postMessage({ app: 'coursepace', type: 'transcript', id: d.id, ...res }, APP); } catch { /* planner closed */ }
+        return status();
+      }
       if (d.type !== 'get-link') return;
       acked = true;
       const res = await linkFor(d);
@@ -76,7 +118,7 @@
     });
     status();
     for (let i = 0; i < 30 && !acked; i++) {
-      try { target?.postMessage({ app: 'coursepace', type: 'bridge' }, APP); } catch { /* not ready */ }
+      try { target?.postMessage({ app: 'coursepace', type: 'bridge', version: 7 }, APP); } catch { /* not ready */ }
       await sleep(1000);
     }
     if (!acked) say('Couldn\'t reach the planner. Go back to the planner tab, click <b>▶ Watch</b> on a lecture, then <b>Open SharePoint</b> there.');
@@ -127,7 +169,7 @@
       if (!p || !(p.duration > 0)) return draw(null);
       if (force || Math.abs(p.currentTime - last) >= 1 || !ackAt) {
         last = p.currentTime;
-        const msg = { app: 'coursepace', type: 'progress', version: 6, page: location.href.split('#')[0], path: videoPath,
+        const msg = { app: 'coursepace', type: 'progress', version: 7, page: location.href.split('#')[0], path: videoPath,
           name: videoPath.split('/').pop(), title: document.title, position: p.currentTime, duration: p.duration, ended: p.ended };
         try { target?.postMessage(msg, APP); } catch { /* planner tab closed */ }
       }
@@ -252,7 +294,7 @@
   }
 
   const payload = {
-    app: 'coursepace', version: 6, site, siteName,
+    app: 'coursepace', version: 7, site, siteName,
     groupId, scannedAt: new Date().toISOString(), videos,
     scanInfo: { places, folders, links, skipped },
   };

@@ -70,6 +70,7 @@ This asks Microsoft only for the student's name and email, which schools normall
 1. Open the site (and sign in, if accounts are on).
 2. **+ Add from Teams**: paste the course's Teams link, drag the bookmark to the bookmarks bar the first time, then click it on the SharePoint page that opens.
 3. **▶ Watch**: the first time in each study session, click **Open SharePoint** and click the bookmark there. Lectures then play inside the planner and the minutes fill in by themselves. Lectures Usul has blocked from downloading open in SharePoint instead.
+4. **Download transcript** (open a week, bottom right): saves one Word file for that week, with a heading for each part. It uses the transcripts Teams made for the lectures, so a lecture without one gets a note under its heading. It needs the bookmark from 30 December 2026 or later; students with an older one drag the new bookmark once.
 
 Students with a planner from the Mac version can bring it across in **Settings → Bring in a backup or Mac planner file** (the Mac version's `data/data.json`).
 After that, click **⟳ Sync** on each course once, so lectures with long names play reliably.

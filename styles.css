@@ -533,6 +533,12 @@ body.signed-out .demo-note { display: none; }
 .player-head .muted { font-size: .85rem; font-variant-numeric: tabular-nums; }
 .player-msg { padding: 20px 20px 24px; }
 .player-msg .steps li { margin: 8px 0; }
+.week-tools { display: flex; align-items: center; gap: 6px; }
+.tr-list { list-style: none; margin: 0 0 14px; padding: 0; max-height: 50vh; overflow: auto; }
+.tr-list li { display: flex; justify-content: space-between; gap: 14px; padding: 7px 0; border-bottom: 1px solid var(--border); font-size: 14px; }
+.tr-list span:first-child { min-width: 0; overflow-wrap: anywhere; }
+.tr-list span:last-child { flex: none; color: var(--muted); }
+.tr-list .ok { color: var(--good) !important; }
 #playerVideo { display: block; width: 100%; max-height: calc(100vh - 140px); background: #000; }
 #playerVideo[hidden] { display: none; }
 @media (max-width: 600px) { .player-dlg { width: 100vw; height: 100vh; max-height: none; margin: 0; border-radius: 0; } #playerSpeed { display: none; } }

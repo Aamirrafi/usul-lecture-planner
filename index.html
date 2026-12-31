@@ -131,6 +131,14 @@
     <video id="playerVideo" controls playsinline preload="metadata" hidden></video>
   </dialog>
 
+  <dialog id="transcriptDialog" aria-labelledby="trTitle">
+    <div class="player-head">
+      <div class="player-titles"><h2 id="trTitle"></h2><span id="trInfo" class="muted"></span></div>
+      <button class="btn ghost small" data-tr="close" aria-label="Close">✕</button>
+    </div>
+    <div id="trBody" class="player-msg"></div>
+  </dialog>
+
   <div id="toast" class="toast" role="status"></div>
   <script src="config.js"></script>
   <script src="store.js"></script>

@@ -681,10 +681,12 @@ function renderWeek(c, w, plan) {
           <input name="dur" placeholder="Length, e.g. 58:40" aria-label="New video length">
           <button class="btn small">Add</button>
         </form>
+        <div class="week-tools">
+        ${w.videos.some(v => v.webUrl) ? `<button class="btn small" data-act="transcript" data-id="${w.id}" title="One Word file with the transcript of every lecture in this week">Download transcript</button>` : ''}
         <details class="menu compact"><summary aria-label="Week options">⋯</summary><div class="menu-list">
           <button data-act="rename-week" data-id="${w.id}">Rename week</button>
           <button class="danger" data-act="del-week" data-id="${w.id}">Delete week</button>
-        </div></details>
+        </div></details></div>
       </div>
     </div>
   </details>`;
@@ -1022,7 +1024,7 @@ function applyPosition(v, pos, dur, ended) {
 // ---- the SharePoint connection ----
 // The bookmark, clicked in a SharePoint tab the planner opened, asks SharePoint (with the student's own
 // sign-in) for a short-lived link to each lecture and hands it to the player. Nothing goes through our servers.
-let bridge = null, bridgeOrigin = '';
+let bridge = null, bridgeOrigin = '', bridgeVersion = 0;
 const linkWaits = new Map(); // video id → resolve
 const siteOf = url => (String(url).match(/^https:\/\/[^/]+\/(sites|teams)\/[^/?#]+/i) || [String(url).replace(/^(https:\/\/[^/]+).*$/, '$1')])[0];
 function connectSharePoint() {
@@ -1033,11 +1035,13 @@ function connectSharePoint() {
 }
 function bridgeConnected(e) {
   const fresh = !bridge;
-  bridge = e.source; bridgeOrigin = e.origin;
+  bridge = e.source; bridgeOrigin = e.origin; bridgeVersion = e.data.version || 6;
+  if (bridgeVersion >= 7) S().transcriptBookmark = true;
   try { bridge.postMessage({ app: 'coursepace', type: 'bridge-ack' }, bridgeOrigin); } catch { /* closed */ }
   S().bridgeUsed || (S().bridgeUsed = true, save());
   if (fresh) toast('Connected to SharePoint');
   if (playing && playing.status === 'connect') loadPlayer();
+  if (transcribing?.status === 'connect' || transcribing?.status === 'old') runTranscript();
   window.focus();
 }
 function askLink(v) {
@@ -1050,6 +1054,174 @@ function askLink(v) {
   });
 }
 function receiveLink(d) { linkWaits.get(d.id)?.(d); }
+
+// ---- a week's transcript: one Word file, with a heading for each part ----
+const trDlg = $('#transcriptDialog');
+const transcriptWaits = new Map(); // video id → resolve
+let transcribing = null; // { c, w, parts, status, blob, name }
+const partHeading = (v, i) => /^part\s*\d+$/i.test(v.title.trim()) ? `Part ${i + 1}` : `Part ${i + 1}: ${v.title}`;
+
+function askTranscript(v) {
+  return new Promise(resolve => {
+    const done = r => { if (transcriptWaits.get(v.id) === done) { transcriptWaits.delete(v.id); resolve(r); } };
+    transcriptWaits.set(v.id, done);
+    try { bridge.postMessage({ app: 'coursepace', type: 'get-transcript', id: v.id, webUrl: v.webUrl, itemId: v.itemId || '', driveId: v.driveId || '' }, bridgeOrigin); }
+    catch { return done({ error: 'disconnected' }); }
+    setTimeout(() => done({ error: 'timeout' }), 60000);
+  });
+}
+
+// WebVTT (or SharePoint's JSON form) → [{ start, end, who, text }]
+function parseTranscript(raw) {
+  raw = String(raw || '').replace(/^\uFEFF/, '');
+  const secs = s => String(s || '').split(':').reduce((a, x) => a * 60 + (parseFloat(x) || 0), 0);
+  if (/^\s*\{/.test(raw)) {
+    try {
+      return (JSON.parse(raw).entries || []).map(e => ({ start: secs(e.startOffset), end: secs(e.endOffset), who: e.speakerDisplayName || '', text: String(e.text || '').trim() })).filter(x => x.text);
+    } catch { return []; }
+  }
+  const plain = document.createElement('textarea'); // decodes &amp; and the like
+  const cues = [];
+  for (const block of raw.replace(/\r\n?/g, '\n').split(/\n{2,}/)) {
+    const lines = block.split('\n'), at = lines.findIndex(l => l.includes('-->'));
+    if (at < 0) continue;
+    const [a, b] = lines[at].split('-->').map(s => secs(s.trim().split(/\s/)[0]));
+    const body = lines.slice(at + 1).join(' ');
+    plain.innerHTML = body.replace(/<[^>]*>/g, '');
+    const text = plain.value.replace(/\s+/g, ' ').trim();
+    if (text) cues.push({ start: a, end: b, who: body.match(/<v(?:\.\S+)?\s+([^>]+)>/)?.[1].trim() || '', text });
+  }
+  return cues;
+}
+
+// Captions come as short fragments: join them into paragraphs, starting a new one when the speaker changes,
+// after a long pause, or at the end of a sentence once the paragraph is long enough.
+function toParagraphs(cues) {
+  const several = new Set(cues.map(c => c.who).filter(Boolean)).size > 1;
+  const out = [];
+  let p = null, last = null;
+  for (const c of cues) {
+    if (!p || c.who !== last.who || c.start - last.end > 4 || (p.text.length > 500 && /[.!?؟…]["”’)]?$/.test(p.text)) || p.text.length > 1200) {
+      p = { who: several && c.who !== last?.who ? c.who : '', text: c.text };
+      out.push(p);
+    } else p.text += ' ' + c.text;
+    last = c;
+  }
+  return out;
+}
+
+// A .docx is a zip of a few XML files. Written here directly so the site needs no extra library.
+function makeDocx(blocks) {
+  const x = s => esc(String(s).replace(/[\x00-\x08\x0B\x0C\x0E-\x1F\uFFFE\uFFFF]/g, ''));
+  const isRtl = s => (s.match(/[\u0590-\u08FF\uFB1D-\uFEFC]/g) || []).length > (s.match(/[A-Za-z\u00C0-\u024F]/g) || []).length;
+  const AR = '[\\u0590-\\u08FF\\uFB1D-\\uFEFC]+', arabic = new RegExp(`(${AR}(?:\\s+${AR})*)`); // Arabic stretches get right-to-left runs
+  const para = b => {
+    const run = (t, bold) => t.split(arabic).map((s, i) => s && `<w:r><w:rPr>${bold ? '<w:b/><w:bCs/>' : ''}${i % 2 ? '<w:rtl/>' : ''}</w:rPr><w:t xml:space="preserve">${x(s)}</w:t></w:r>`).join('');
+    return `<w:p><w:pPr>${b.style ? `<w:pStyle w:val="${b.style}"/>` : ''}${!b.style && isRtl(b.text) ? '<w:bidi/>' : ''}</w:pPr>${b.who ? run(b.who + ': ', true) : ''}${run(b.text)}</w:p>`;
+  };
+  const NS = 'xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"', XML = '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>';
+  const font = '<w:rFonts w:ascii="Calibri" w:hAnsi="Calibri" w:cs="Arial"/>';
+  const style = (id, name, ppr, size, color) => `<w:style w:type="paragraph" w:styleId="${id}"><w:name w:val="${name}"/><w:basedOn w:val="Normal"/><w:next w:val="Normal"/><w:qFormat/><w:pPr>${ppr}</w:pPr><w:rPr><w:b/><w:bCs/><w:color w:val="${color}"/><w:sz w:val="${size}"/><w:szCs w:val="${size}"/></w:rPr></w:style>`;
+  const REL = 'http://schemas.openxmlformats.org/officeDocument/2006/relationships', PKG = 'http://schemas.openxmlformats.org/package/2006';
+  const files = {
+    '[Content_Types].xml': `${XML}<Types xmlns="${PKG}/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/><Override PartName="/word/document.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml"/><Override PartName="/word/styles.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.styles+xml"/></Types>`,
+    '_rels/.rels': `${XML}<Relationships xmlns="${PKG}/relationships"><Relationship Id="rId1" Type="${REL}/officeDocument" Target="word/document.xml"/></Relationships>`,
+    'word/_rels/document.xml.rels': `${XML}<Relationships xmlns="${PKG}/relationships"><Relationship Id="rId1" Type="${REL}/styles" Target="styles.xml"/></Relationships>`,
+    'word/styles.xml': `${XML}<w:styles ${NS}><w:docDefaults><w:rPrDefault><w:rPr>${font}<w:sz w:val="22"/><w:szCs w:val="24"/></w:rPr></w:rPrDefault><w:pPrDefault><w:pPr><w:spacing w:after="140" w:line="276" w:lineRule="auto"/></w:pPr></w:pPrDefault></w:docDefaults><w:style w:type="paragraph" w:default="1" w:styleId="Normal"><w:name w:val="Normal"/><w:qFormat/></w:style>${
+      style('Title', 'Title', '<w:spacing w:after="60"/>', 36, '014732')}${style('Subtitle', 'Subtitle', '<w:spacing w:after="240"/>', 24, '666666')}${
+      style('Heading1', 'heading 1', '<w:keepNext/><w:spacing w:before="360" w:after="120"/><w:outlineLvl w:val="0"/>', 28, '014732')}</w:styles>`,
+    'word/document.xml': `${XML}<w:document ${NS}><w:body>${blocks.map(para).join('')}<w:sectPr><w:pgSz w:w="11906" w:h="16838"/><w:pgMar w:top="1300" w:right="1300" w:bottom="1300" w:left="1300" w:header="700" w:footer="700" w:gutter="0"/></w:sectPr></w:body></w:document>`,
+  };
+  const table = Array.from({ length: 256 }, (_, n) => { for (let k = 0; k < 8; k++) n = n & 1 ? 0xEDB88320 ^ (n >>> 1) : n >>> 1; return n >>> 0; });
+  const crc = b => { let c = 0xFFFFFFFF; for (const y of b) c = table[(c ^ y) & 255] ^ (c >>> 8); return (c ^ 0xFFFFFFFF) >>> 0; };
+  const bytes = parts => { // [size, value] pairs, little-endian
+    const v = new DataView(new ArrayBuffer(parts.reduce((a, [n]) => a + n, 0)));
+    let o = 0; for (const [n, val] of parts) { n === 2 ? v.setUint16(o, val, true) : v.setUint32(o, val, true); o += n; }
+    return new Uint8Array(v.buffer);
+  };
+  const enc = new TextEncoder(), body = [], dir = [];
+  let at = 0, dirSize = 0;
+  for (const [name, text] of Object.entries(files)) {
+    const n = enc.encode(name), data = enc.encode(text);
+    const info = [[2, 20], [2, 0x800], [2, 0], [2, 0], [2, 0x5A21], [4, crc(data)], [4, data.length], [4, data.length], [2, n.length], [2, 0]];
+    body.push(bytes([[4, 0x04034b50], ...info]), n, data);
+    dir.push(bytes([[4, 0x02014b50], [2, 20], ...info, [2, 0], [2, 0], [2, 0], [4, 0], [4, at]]), n);
+    at += 30 + n.length + data.length; dirSize += 46 + n.length;
+  }
+  const count = Object.keys(files).length;
+  return new Blob([...body, ...dir, bytes([[4, 0x06054b50], [2, 0], [2, 0], [2, count], [2, count], [4, dirSize], [4, at], [2, 0]])],
+    { type: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document' });
+}
+
+function openTranscript(weekId) {
+  const { c, w } = findWeek(weekId);
+  if (!w) return;
+  transcribing = { c, w, parts: w.videos.map((v, i) => ({ v, heading: partHeading(v, i), note: '', paras: null })), status: '' };
+  $('#trTitle').textContent = `Transcript: ${w.title}`;
+  $('#trInfo').textContent = c.name;
+  trDlg.showModal();
+  runTranscript();
+}
+async function runTranscript() {
+  const t = transcribing;
+  if (!t) return;
+  if (!bridge || bridge.closed) return transcriptStatus('connect');
+  if (bridgeVersion < 7) return transcriptStatus('old');
+  t.status = 'loading';
+  for (const p of t.parts) {
+    if (p.paras) continue; // already have it from before a reconnect
+    if (!p.v.webUrl) { p.note = 'Not linked to SharePoint'; continue; }
+    p.note = 'Getting it…';
+    transcriptStatus('loading');
+    const r = await askTranscript(p.v);
+    if (transcribing !== t) return;
+    if (r.error === 'timeout' || r.error === 'disconnected') { p.note = ''; bridge = null; return transcriptStatus('connect'); }
+    const paras = r.text ? toParagraphs(parseTranscript(r.text)) : [];
+    if (paras.length) { p.paras = paras; p.note = '✓'; }
+    else p.note = r.none ? 'No transcript yet' : r.status === 401 || r.status === 403 ? 'Transcript blocked by Usul' : r.text != null ? 'Transcript is empty' : 'Couldn\'t get the transcript';
+  }
+  if (!t.parts.some(p => p.paras)) return transcriptStatus('none');
+  t.blob = makeDocx([{ style: 'Title', text: t.w.title }, { style: 'Subtitle', text: t.c.name },
+    ...t.parts.flatMap(p => [{ style: 'Heading1', text: p.heading }, ...(p.paras || [{ text: `(${p.note}.)` }])])]);
+  t.name = `${t.c.name} - ${t.w.title} - transcript`.replace(/[\\/:*?"<>|\x00-\x1F]+/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 150) + '.docx';
+  transcriptStatus('done');
+  saveTranscript();
+}
+function saveTranscript() {
+  const t = transcribing;
+  if (!t?.blob) return;
+  const url = URL.createObjectURL(t.blob);
+  const a = Object.assign(document.createElement('a'), { href: url, download: t.name });
+  document.body.appendChild(a); a.click(); a.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 60000);
+}
+function transcriptStatus(kind) {
+  const t = transcribing;
+  if (!t) return;
+  t.status = kind;
+  const list = `<ul class="tr-list">${t.parts.map(p => `<li><span dir="auto">${esc(p.heading)}</span><span class="${p.paras ? 'ok' : ''}">${esc(p.note)}</span></li>`).join('')}</ul>`;
+  const got = t.parts.filter(p => p.paras).length;
+  const fresh = `<div class="callout"><b>Transcripts need the new bookmark.</b> Delete your old one, then drag this onto your bookmarks bar (press ⌘ ⇧ B or Ctrl ⇧ B if the bar is hidden):<div style="margin-top:8px">${bookmarkBtn()}</div></div>`;
+  const steps = `<ol class="steps">
+      <li><button class="btn primary small" data-tr="connect">Open SharePoint</button></li>
+      <li>In that tab, click your <b>Usul Lecture Planner</b> bookmark.</li>
+      <li>Come back here. The transcript downloads by itself.</li>
+    </ol>`;
+  $('#trBody').innerHTML = kind === 'connect' ? `${S().transcriptBookmark ? '' : fresh}<p><b>Connect to SharePoint</b> (once per study session) to get the transcripts:</p>${steps}`
+    : kind === 'old' ? `${fresh}<p>Then connect again with the new bookmark:</p>${steps}`
+    : kind === 'loading' ? `${list}<p class="hint" style="margin:0">Getting the transcripts from SharePoint…</p>`
+    : kind === 'none' ? `${list}<p><b>No file was made</b>, because none of this week's lectures gave a transcript.</p><div class="row end"><button class="btn" data-tr="retry">Try again</button></div>`
+    : `${list}<p>${got === t.parts.length ? `<b>All ${got} ${got === 1 ? 'part is' : 'parts are'} in the file.</b>` : `<b>${got} of ${t.parts.length} parts are in the file.</b> The others keep their heading with a note.`} Look in your Downloads.</p>
+      <div class="row end">${got < t.parts.length ? '<button class="btn" data-tr="retry">Try the others again</button>' : ''}<button class="btn primary" data-tr="save">Download again</button></div>`;
+}
+trDlg?.addEventListener('close', () => { if (!trDlg.open) transcribing = null; });
+trDlg?.addEventListener('click', e => {
+  const act = e.target.closest('[data-tr]')?.dataset.tr;
+  if (act === 'close') trDlg.close();
+  else if (act === 'connect') { if (!window.open(siteOf(transcribing.w.videos.find(v => v.webUrl).webUrl), 'usul-bridge')) toast('Your browser blocked the new tab. Allow pop-ups for this page.'); }
+  else if (act === 'retry') runTranscript();
+  else if (act === 'save') saveTranscript();
+});
 
 // ---- the player ----
 const playDlg = $('#playerDialog'), vid = $('#playerVideo');
@@ -1268,6 +1440,7 @@ function listenForHelper() {
     if (d.type === 'progress') return receiveProgress(d, e);
     if (d.type === 'bridge') return bridgeConnected(e);
     if (d.type === 'link') return receiveLink(d);
+    if (d.type === 'transcript') return transcriptWaits.get(d.id)?.(d);
     if (!Array.isArray(d.videos)) return;
     try { e.source?.postMessage({ type: 'coursepace-ack' }, e.origin); } catch { /* ignore */ }
     if (d.scannedAt === lastScanAt) return;
@@ -1457,6 +1630,7 @@ document.addEventListener('click', e => {
     case 'add-week': { const c = findCourse(id); const w = { id: uid(), title: `Week ${c.weeks.length + 1}`, videos: [] }; c.weeks.push(w); state.open.add(w.id); return commit(); }
     case 'rename-week': { const { w } = findWeek(id); const n = prompt('Week name', w.title); if (n?.trim()) { w.title = n.trim(); commit(); } return; }
     case 'del-week': { const { c, w } = findWeek(id); if (confirm(`Delete "${w.title}"?`)) { c.weeks = c.weeks.filter(x => x !== w); commit(); } return; }
+    case 'transcript': return openTranscript(id);
     case 'week-all': { const { w } = findWeek(id); const all = w.videos.every(v => v.watched); w.videos.forEach(v => markFull(v, !all)); return commit(); }
     case 'edit-video': {
       const { v } = findVideo(id);
